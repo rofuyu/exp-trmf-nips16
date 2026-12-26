@@ -1740,10 +1740,27 @@ class smat_t : public gmat_t<val_type> {
         // ====================================================
 
         val_type* Xv(const val_type* v, val_type* Xv, bool addson=0) const {
+            const size_t* rp = row_ptr;
+            const unsigned* ci = col_idx;
+            const val_type* vt = val_t;
             for(size_t i = 0; i < rows; i++) {
-                if(addson == 0) Xv[i] = 0;
-                for(size_t idx = row_ptr[i]; idx < row_ptr[i+1]; idx++)
-                    Xv[i] += val_t[idx] * v[col_idx[idx]];
+                const size_t start = rp[i];
+                const size_t end = rp[i+1];
+                val_type s0 = (addson == 0) ? val_type(0) : Xv[i];
+                val_type s1 = val_type(0);
+                val_type s2 = val_type(0);
+                val_type s3 = val_type(0);
+                size_t idx = start;
+                for(; idx + 3 < end; idx += 4) {
+                    s0 += vt[idx]     * v[ci[idx]];
+                    s1 += vt[idx + 1] * v[ci[idx + 1]];
+                    s2 += vt[idx + 2] * v[ci[idx + 2]];
+                    s3 += vt[idx + 3] * v[ci[idx + 3]];
+                }
+                val_type sum = (s0 + s1) + (s2 + s3);
+                for(; idx < end; idx++)
+                    sum += vt[idx] * v[ci[idx]];
+                Xv[i] = sum;
             }
             return Xv;
         }
@@ -1779,10 +1796,27 @@ class smat_t : public gmat_t<val_type> {
         }
 
         val_type* XTu(const val_type* u, val_type* XTu, bool addson=0) const {
+            const size_t* cp = col_ptr;
+            const unsigned* ri = row_idx;
+            const val_type* vp = val;
             for(size_t i = 0; i < cols; i++) {
-                if(addson == 0) XTu[i] = 0;
-                for(size_t idx = col_ptr[i]; idx < col_ptr[i+1]; idx++)
-                    XTu[i] += val[idx] * u[row_idx[idx]];
+                const size_t start = cp[i];
+                const size_t end = cp[i+1];
+                val_type s0 = (addson == 0) ? val_type(0) : XTu[i];
+                val_type s1 = val_type(0);
+                val_type s2 = val_type(0);
+                val_type s3 = val_type(0);
+                size_t idx = start;
+                for(; idx + 3 < end; idx += 4) {
+                    s0 += vp[idx]     * u[ri[idx]];
+                    s1 += vp[idx + 1] * u[ri[idx + 1]];
+                    s2 += vp[idx + 2] * u[ri[idx + 2]];
+                    s3 += vp[idx + 3] * u[ri[idx + 3]];
+                }
+                val_type sum = (s0 + s1) + (s2 + s3);
+                for(; idx < end; idx++)
+                    sum += vp[idx] * u[ri[idx]];
+                XTu[i] = sum;
             }
             return XTu;
         }
@@ -2571,9 +2605,21 @@ val_type do_dot_product(const sdvec_t<val_type> &x, const sdvec_t<val_type> &y) 
 template<typename val_type>
 val_type do_dot_product(const dvec_t<val_type> &x, const svec_t<val_type> &y) {
     assert(x.size() == y.size());
-    val_type ret = 0;
-    for(size_t i = 0; i < y.get_nnz(); i++)
-        ret += x[y.idx[i]] * y.val[i];
+    const val_type* xp = x.data();
+    const unsigned* yi = y.idx;
+    const val_type* yv = y.val;
+    const size_t nnz = y.get_nnz();
+    val_type s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+    size_t i = 0;
+    for(; i + 3 < nnz; i += 4) {
+        s0 += xp[yi[i]]     * yv[i];
+        s1 += xp[yi[i + 1]] * yv[i + 1];
+        s2 += xp[yi[i + 2]] * yv[i + 2];
+        s3 += xp[yi[i + 3]] * yv[i + 3];
+    }
+    val_type ret = (s0 + s1) + (s2 + s3);
+    for(; i < nnz; i++)
+        ret += xp[yi[i]] * yv[i];
     return ret;
 }
 template<typename val_type>
@@ -3253,12 +3299,21 @@ val_type trace_dmat_T_smat_dmat(const val_type *W, const smat_t<val_type> &X, co
 #pragma omp parallel for schedule(dynamic,50) shared(X,H,W) reduction(+:ret)
     for(size_t i = 0; i < m; i++) {
         const val_type *Wi = &W[k*i];
-        for(long idx = X.row_ptr[i]; idx < X.row_ptr[i+1]; idx++) {
+        const size_t row_end = X.row_ptr[i+1];
+        for(size_t idx = X.row_ptr[i]; idx < row_end; idx++) {
             const val_type *Hj = &H[X.col_idx[idx]*k];
-            double tmp=0;
-            for(size_t t = 0; t < k; t++)
-                tmp += Wi[t]*Hj[t];
-            ret += X.val_t[idx]*tmp;
+            double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            size_t t = 0;
+            for(; t + 3 < k; t += 4) {
+                s0 += Wi[t]     * Hj[t];
+                s1 += Wi[t + 1] * Hj[t + 1];
+                s2 += Wi[t + 2] * Hj[t + 2];
+                s3 += Wi[t + 3] * Hj[t + 3];
+            }
+            double tmp = (s0 + s1) + (s2 + s3);
+            for(; t < k; t++)
+                tmp += Wi[t] * Hj[t];
+            ret += X.val_t[idx] * tmp;
         }
     }
     return (val_type)ret;
